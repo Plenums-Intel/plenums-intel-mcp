@@ -1,0 +1,24 @@
+# Secrets / Env
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+
+# Daten / Index / Caches (DB wird lokal via pipeline.py gebaut, nicht eingecheckt)
+data/
+*.sqlite
+*.db
+.fastembed/
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

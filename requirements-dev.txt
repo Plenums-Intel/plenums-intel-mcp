@@ -1,0 +1,4 @@
+# Entwicklungs-/Test-Abhängigkeiten (NICHT für den Laufzeitbetrieb nötig).
+# Installation:  pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8,<10        # Tool-Tests in tests/

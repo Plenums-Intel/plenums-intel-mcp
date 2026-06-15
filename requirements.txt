@@ -1,0 +1,11 @@
+# Laufzeit-Abhängigkeit des MCP-Servers.
+# Die Ingestion (ingest/db/pipeline/stammdaten) ist stdlib-only.
+mcp>=1.0
+
+# Optional, für semantische + hybride Suche (embeddings.py). Fehlen sie, laufen die
+# übrigen Tools weiter, nur die semantische/hybride Suche meldet sich ab.
+# EXAKT gepinnt (nicht >=): der Vektor-Index wird mit 0.8.0 (mean pooling) gebaut.
+# fastembed änderte das Pooling über Versionen (0.5.1 = CLS, 0.8 = mean); eine andere
+# Version desynct Query- von Index-Embeddings still. Bei Wechsel: Index neu backfillen.
+fastembed==0.8.0      # optional (ONNX, lokales multilinguales Embedding-Modell, kein torch)
+sqlite-vec>=0.1.9     # optional (Vektor-Index in SQLite)
