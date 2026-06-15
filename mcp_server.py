@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 
 from mcp.server.fastmcp import FastMCP
 
@@ -56,6 +58,83 @@ if _transport == "streamable-http":
     )
 
 mcp = FastMCP("bundestag-intelligence", **_fastmcp_kwargs)
+
+
+# ── Rate-Limit für die öffentliche HTTP-Instanz (OQ-20) ──────────────────────────
+# Die gehostete Streamable-HTTP-Instanz ist öffentlich erreichbar und ruft zwar weder
+# Anthropic noch das Ledger (kein Geldpfad) — aber die semantische Suche lastet die CPU des
+# geteilten VPS aus. Ohne Bremse könnte ein Anfrage-Flood den (spendenfinanzierten) Web-Agent
+# mitreißen. Daher ein schlanker Per-IP-Sliding-Window-Limiter als ASGI-Middleware.
+# Bewusst eigenständig (mcp_server.py importiert NICHT server.py: kein Anthropic/Ledger,
+# eigener Prozess, public-Repo-tauglich) — Zwilling der RateLimiter-Logik im Web-Agent.
+_MCP_RATE_LIMIT = int(os.getenv("BUNDESTAG_MCP_RATE_LIMIT", "120"))     # Anfragen je Fenster/IP
+_MCP_RATE_WINDOW = float(os.getenv("BUNDESTAG_MCP_RATE_WINDOW", "60"))
+# Die HTTP-Instanz steht IMMER hinter Caddy → die echte Client-IP kommt aus X-Forwarded-For
+# (rechtes Ende = vom Proxy angehängt; links wäre client-spoofbar). Default daher an.
+_MCP_TRUST_PROXY = os.getenv("BUNDESTAG_MCP_TRUST_PROXY", "1").lower() in ("1", "true", "yes")
+_MCP_PROXY_HOPS = max(1, int(os.getenv("BUNDESTAG_MCP_TRUSTED_PROXY_HOPS", "1")))
+
+
+class _SlidingWindowLimiter:
+    """In-memory Sliding-Window-Limiter pro Schlüssel (IP). Thread-sicher."""
+
+    def __init__(self, limit: int, window_s: float):
+        self.limit, self.window_s = limit, window_s
+        self._hits: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+        self._last_sweep = 0.0
+
+    def erlaubt(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            hits = [t for t in self._hits.get(key, []) if now - t < self.window_s]
+            if len(hits) >= self.limit:
+                self._hits[key] = hits
+                return False
+            hits.append(now)
+            self._hits[key] = hits
+            if now - self._last_sweep >= self.window_s:  # tote Schlüssel gelegentlich kehren
+                self._last_sweep = now
+                self._hits = {k: v for k, v in self._hits.items()
+                              if any(now - t < self.window_s for t in v)}
+            return True
+
+
+def _client_ip_from_scope(scope: dict) -> str:
+    """Echte Client-IP aus dem ASGI-Scope — XFF nur bei vertrauenswürdigem Proxy (rechtes Ende)."""
+    if _MCP_TRUST_PROXY:
+        for k, v in scope.get("headers", []):
+            if k == b"x-forwarded-for":
+                teile = [p.strip() for p in v.decode("latin1").split(",") if p.strip()]
+                if teile:
+                    return teile[-min(_MCP_PROXY_HOPS, len(teile))]
+                break
+    client = scope.get("client")
+    return client[0] if client else "unbekannt"
+
+
+class RateLimitMiddleware:
+    """Pure-ASGI Per-IP-Rate-Limit vor der MCP-App. Bewusst KEIN BaseHTTPMiddleware (das
+    verträgt sich schlecht mit dem Streamable-HTTP-Transport); über dem Limit: 429, ohne die
+    App zu erreichen."""
+
+    def __init__(self, app, limiter: _SlidingWindowLimiter):
+        self.app = app
+        self.limiter = limiter
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        ip = _client_ip_from_scope(scope)
+        if not self.limiter.erlaubt(ip):
+            print(f"[rate-limit] MCP 429 fuer {ip}", file=sys.stderr, flush=True)
+            body = b'{"error":"rate limit exceeded"}'
+            await send({"type": "http.response.start", "status": 429,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"content-length", str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        return await self.app(scope, receive, send)
 
 
 def _warmup_semantik() -> None:
@@ -242,4 +321,16 @@ def standpunkte_neutral(thema: str) -> str:
 
 if __name__ == "__main__":
     _warmup_semantik()  # Modell im Hauptthread laden (sonst Worker-Thread-Deadlock, s. o.)
-    mcp.run(transport=_transport)  # stdio (Default) oder streamable-http (gehostete Instanz)
+    if _transport == "streamable-http":
+        # `mcp.run()` würde die Starlette-App intern NEU bauen → die Middleware ginge verloren.
+        # Daher die App selbst holen, den Rate-Limit davorhängen und mit uvicorn starten
+        # (identisch zu FastMCP.run_streamable_http_async, nur mit unserer Middleware).
+        import uvicorn
+
+        app = mcp.streamable_http_app()
+        app.add_middleware(RateLimitMiddleware,
+                           limiter=_SlidingWindowLimiter(_MCP_RATE_LIMIT, _MCP_RATE_WINDOW))
+        uvicorn.run(app, host=mcp.settings.host, port=mcp.settings.port,
+                    log_level=mcp.settings.log_level.lower())
+    else:
+        mcp.run(transport=_transport)  # stdio (lokale Clients: Claude Desktop/Code)
