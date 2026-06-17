@@ -6,13 +6,18 @@
 > Protokoll · TOP · `bundestag.de`-Link).
 
 **Plenums-Intel** macht die Reden des Deutschen Bundestags durchsuchbar und agentisch befragbar,
-sachlich und belegt, ohne politische Wertung. Es gibt zwei Zugänge mit gemeinsamem Kern: ein
-Web-UI unter <https://plenums-intel.de> und diesen **MCP-Server** für KI-Assistenten wie
-**Claude Desktop** oder **Claude Code**. Dieses Repository enthält den MCP-Server und die
-Daten-Pipeline. Der Server ruft **kein** LLM auf, das Modell sitzt beim Client.
+sachlich und belegt, ohne politische Wertung. Dieses Repository enthält einen eigenständigen
+**MCP-Server** für KI-Assistenten wie **Claude Desktop** oder **Claude Code** samt Daten-Pipeline.
+Der Server ruft **kein** LLM auf und erzeugt **keine** eigenen Antworten — er gibt nur Fundstellen
+aus den amtlichen Reden wortgetreu mit Quellenangabe zurück; das Sprachmodell sitzt beim Client.
 
 > **Neutralität:** Kein normatives Scoring, keine Wertung, nur Fakten und Fundstellen.
 > Dieses Projekt steht in **keiner** Verbindung zum Deutschen Bundestag.
+>
+> **Ohne Gewähr:** Die amtlichen Plenarprotokolle (amtliche Werke, § 5 UrhG, gemeinfrei) werden
+> nach bestem Bemühen, aber **ohne Gewähr** für Richtigkeit, Vollständigkeit oder Aktualität
+> bereitgestellt. Maßgeblich ist stets die amtliche Quelle, auf die jede Fundstelle verweist.
+> Nutzung auf eigene Verantwortung (siehe [MIT-Lizenz](LICENSE)).
 
 ---
 
@@ -81,9 +86,25 @@ pip install -r requirements.txt
 # Minimal reicht:  pip install "mcp>=1.0"
 ```
 
-### 2. Daten aufbauen
-> Die SQLite-DB (`data/bundestag.sqlite`) ist **nicht im Repo** (gitignored). Du baust sie lokal
-> aus dem amtlichen Open-Data-XML. Höflich gedrosselt (Crawl-Delay), idempotent.
+### 2. Daten beschaffen
+
+Die SQLite-DB (`data/bundestag.sqlite`, inkl. fertigem Vektor-Index) ist **nicht im Repo** (zu
+groß). Zwei Varianten:
+
+**Variante A — fertige DB herunterladen (empfohlen, schnell):**
+Der komplette Korpus (WP20 + WP21) inkl. Embedding-Index als versioniertes Release-Artefakt
+(~286 MB gepackt, ~529 MB entpackt). Semantische/hybride Suche funktioniert damit sofort (passend
+zum unten gepinnten `fastembed==0.8.0`).
+
+```bash
+mkdir -p data
+curl -L -o data/bundestag.sqlite.gz \
+  https://github.com/Plenums-Intel/plenums-intel-mcp/releases/latest/download/bundestag.sqlite.gz
+gunzip data/bundestag.sqlite.gz
+```
+
+**Variante B — selbst aus dem amtlichen Open-Data-XML bauen:**
+Volle Datenhoheit / Offline-Reproduktion. Höflich gedrosselt (Crawl-Delay), idempotent.
 
 ```bash
 # Schneller Test (5 jüngste WP20-Sitzungen), danach Partei-Auflösung:
@@ -97,14 +118,16 @@ python pipeline.py update
 python pipeline.py stats
 ```
 
-### 3. (Optional) Semantische + hybride Suche aktivieren
-`suche_reden_semantisch` und `suche_reden_hybrid` brauchen einen lokalen Embedding-Index. Ohne ihn
+### 3. Semantische + hybride Suche
+`suche_reden_semantisch` und `suche_reden_hybrid` nutzen einen lokalen Embedding-Index. Bei
+**Variante A** ist er bereits in der DB enthalten — du brauchst nur die Bibliotheken (das ONNX-Modell
+lädt beim ersten Aufruf einmalig). Bei **Variante B** baust du ihn selbst mit `backfill`. Ohne Index
 meldet sich die semantische Suche ab; die übrigen Tools laufen weiter.
 
 ```bash
 pip install "fastembed==0.8.0" "sqlite-vec>=0.1.9"
-python embeddings.py backfill          # einbetten + indexieren (resumierbar)
-python embeddings.py suche "soziale Gerechtigkeit" 5   # Smoke-Check
+python embeddings.py backfill          # NUR Variante B: einbetten + indexieren (resumierbar)
+python embeddings.py suche "soziale Gerechtigkeit" 5   # Smoke-Check (beide Varianten)
 ```
 
 Lokales ONNX-Modell `paraphrase-multilingual-MiniLM-L12-v2` (384d) via `fastembed`: **kein**
